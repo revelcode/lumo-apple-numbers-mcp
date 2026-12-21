@@ -1,0 +1,6 @@
+mcp==1.30.0
+pydantic==2.14.4
+numbers-parser==4.23.2
+xlsxwriter==3.3.7
+openpyxl==3.1.5
+defusedxml==0.7.1

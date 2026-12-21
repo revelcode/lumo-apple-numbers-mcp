@@ -1,0 +1,16 @@
+.venv/
+*.app/
+__pycache__/
+*.pyc
+.DS_Store
+Spreadsheets/
+Backups/
+.jobs/
+.lock
+*.numbers
+*.xlsx
+*.csv
+*.pdf
+*.log
+.env*
+Lumo Settings.txt

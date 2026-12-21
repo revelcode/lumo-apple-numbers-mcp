@@ -1,0 +1,336 @@
+"""Exercise the installed protocol with real throwaway files. No GUI or private spreadsheets."""
+
+import asyncio
+import json
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+import books as b
+import server as app
+import workspace as w
+
+ROOT = Path(__file__).resolve().parent
+FILE = "Travel budget.numbers"
+SHEET = "Trip"
+TABLE = "Expenses"
+DATA = [
+    ["Category", "Price", "Paid", "Day"],
+    ["Food", 10.5, True, {"date": "2027-01-01"}],
+    ["Transit", 7, False, {"date": "2027-01-02"}],
+    ["Food", 4.5, True, {"date": "2027-01-03"}],
+]
+SPEC = {"sheet": SHEET, "table": TABLE, "values": DATA}
+WHERE = {"file": FILE, "sheet": SHEET, "table": TABLE}
+
+
+class Project(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="numbers test ")
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name).resolve()
+        self.docs = self.folder / "Spreadsheets"
+        env = patch.multiple(
+            w,
+            BASE=self.folder,
+            ROOT=self.docs,
+            JOBS=self.folder / ".jobs",
+            BACKUPS=self.folder / "Backups",
+            HELPER=self.folder / "Numbers Actions.app",
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        w.setup()
+        self.path = self.docs / FILE
+        app.create_workbook(FILE, [b.NewTable(**SPEC)])
+
+    def test_scope_and_archives(self):
+        for name in [
+            "../secret.numbers",
+            "/tmp/secret.numbers",
+            "a/b.numbers",
+            "a\\b.numbers",
+            "x.png",
+            ".a.numbers",
+            "x.numbers ",
+        ]:
+            self.assertRaises(ValueError, w.resolve, name, new=True)
+        (self.docs / "link.numbers").symlink_to(self.path)
+        self.assertRaises(ValueError, w.resolve, "link.numbers")
+        with zipfile.ZipFile(self.docs / "bad.numbers", "w") as out:
+            out.writestr("../unsafe", "x")
+        self.assertRaises(ValueError, app.workbook_info, "bad.numbers")
+        self.assertRaises(ValueError, app.create_workbook, FILE, [b.NewTable(**SPEC)])
+        self.assertRaises(ValueError, app.read_range, **WHERE, area="A0")
+        self.assertRaises(ValueError, app.read_range, **WHERE, area="A1:Z99999")
+        self.assertRaises(ValueError, app.get_cell, **WHERE, address="ZZ900")
+        self.assertRaises(ValueError, app.rename_item, FILE, SHEET, SHEET)
+        self.assertRaises(
+            ValueError, app.change_structure, **WHERE, axis="rows", action="delete", start=1
+        )
+        self.assertRaises(ValueError, app.write_cells, **WHERE, cells={"A2": "ab", "a2": "cd"})
+
+    def test_preview_binding(self):
+        old = self.path.read_bytes()
+
+        def preview():
+            return app.write_cells(**WHERE, cells={"B2": 20}, replace_original=True)["preview_id"]
+
+        key = preview()
+        self.assertEqual(old, self.path.read_bytes())
+        with patch("workspace.time.time", return_value=time.time() + 400):
+            self.assertRaises(ValueError, app.apply_edit, key)
+        app.cancel_edit(key)
+        key = preview()
+        self.path.write_bytes(old + b"changed")
+        self.assertRaises(ValueError, app.apply_edit, key)
+        self.path.write_bytes(old)
+        app.cancel_edit(key)
+        key = preview()
+        (w.JOBS / key / "edited.numbers").write_bytes(b"wrong")
+        self.assertRaises(ValueError, app.apply_edit, key)
+        app.cancel_edit(key)
+        key = preview()
+        with patch("workspace.backup", side_effect=OSError("No space")):
+            self.assertRaises(OSError, app.apply_edit, key)
+        self.assertEqual(self.path.read_bytes(), old)
+        key = preview()
+        rec = app.apply_edit(key)
+        self.assertEqual((w.BACKUPS / rec["backup"]).read_bytes(), old)
+        self.assertEqual(app.get_cell(**WHERE, address="B2")["value"], 20)
+        self.assertRaises(ValueError, app.apply_edit, key)
+        key = app.write_cells(**WHERE, cells={"A2": "unchanged"}, output="New.numbers")[
+            "preview_id"
+        ]
+        other = self.docs / "New.numbers"
+        other.write_bytes(old)
+        self.assertRaises(ValueError, app.apply_edit, key)
+        self.assertEqual(other.read_bytes(), old)
+
+    def test_structure_roundtrip(self):
+        def change(fn, **kw):
+            args = WHERE.copy()
+            if fn == app.add_table:
+                args = {"file": FILE}
+            key = fn(**args, replace_original=True, **kw)["preview_id"]
+            app.apply_edit(key)
+
+        change(
+            app.format_range,
+            area="B2:B4",
+            style=b.Style(format="currency", currency_code="CAD", decimal_places=2),
+        )
+        change(app.write_cells, cells={"B2": 16.75})
+        self.assertIn("16.75", app.get_cell(**WHERE, address="B2")["display"])
+        change(app.format_range, area="C2:C4", style=b.Style(format="tickbox"))
+        change(
+            app.format_range,
+            area="A2:A4",
+            style=b.Style(format="popup", popup_values=["Food", "Transit"]),
+        )
+        change(app.change_structure, axis="columns", action="insert", start=2, count=2)
+        self.assertEqual(app.get_cell(**WHERE, address="D2")["value"], 16.75)
+        change(app.change_structure, axis="columns", action="delete", start=2, count=2)
+        self.assertEqual(app.get_cell(**WHERE, address="B2")["value"], 16.75)
+        change(app.change_structure, axis="rows", action="insert", start=3, count=1)
+        self.assertEqual(app.get_cell(**WHERE, address="A4")["value"], "Transit")
+        change(app.change_structure, axis="rows", action="delete", start=3, count=1)
+        change(app.add_table, spec=b.NewTable(sheet=SHEET, table="Summary", values=[["Sum"], [22]]))
+        change(
+            app.add_table,
+            spec=b.NewTable(sheet="Review", table="Checks", values=[["Item"], ["Done"]]),
+            new_sheet=True,
+        )
+        result = app.workbook_info(FILE)
+        self.assertEqual(len(result["sheets"]), 2)
+        self.assertEqual(len(result["sheets"][0]["tables"]), 2)
+
+    def test_native_failure_preserves_source(self):
+        w.HELPER.mkdir()
+        old = self.path.read_bytes()
+        for v in ["missing", '="https://example.org"', '=HYPERLINK("x")']:
+            self.assertRaises(ValueError, app.write_formulas, **WHERE, formulas={"B2": v})
+        self.assertRaises(ValueError, app.native_cells, **WHERE, cells={"A2": "=1+1"})
+        key = app.write_formulas(**WHERE, formulas={"B2": "=SUM(B3:B4)"}, replace_original=True)[
+            "preview_id"
+        ]
+        self.assertEqual(
+            json.loads((w.JOBS / key / "actions.json").read_bytes())[-3:],
+            ["B2", "formula", "=SUM(B3:B4)"],
+        )
+        with patch("workspace.helper", side_effect=RuntimeError("Not allowed")):
+            self.assertRaises(RuntimeError, app.apply_edit, key)
+        self.assertEqual(self.path.read_bytes(), old)
+
+    def test_protocol(self):
+        for file in ROOT.glob("*.py"):
+            shutil.copyfile(file, self.folder / file.name)
+        w.HELPER.mkdir()
+        # Only mock the user-authorized native app boundary. Disable the actual OS launch here.
+        (self.folder / "fake_server.py").write_text("""import workspace, server
+def mock(d):
+    import json,shutil
+    op=json.loads((d/'actions.json').read_bytes())[0]
+    if op=='pdf': (d/'export.pdf').write_bytes(b'%PDF-1.7 test only')
+    elif op=='xlsx': (d/'export.xlsx').write_bytes(b'PK test only')
+    else: raise RuntimeError('Native previews only in this test')
+workspace.helper=mock
+server.mcp.run(transport='stdio')
+""")
+        asyncio.run(asyncio.wait_for(self.run_session(), timeout=90))
+
+    async def run_session(self):
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-E", "-s", "-B", str(self.folder / "fake_server.py")],
+            cwd="/",
+            env={"NUMBERS_FOLDER": str(self.docs)},
+        )
+        async with stdio_client(params) as (r, wr), ClientSession(r, wr) as session:
+            await session.initialize()
+            definitions = {t.name: t for t in (await session.list_tools()).tools}
+            self.assertEqual(set(definitions), set(app._PARAMS))
+            self.assertTrue(all(tool.outputSchema for tool in definitions.values()))
+            called = set()
+
+            async def call(name, expect_error=False, **kw):
+                result = await session.call_tool(name, kw)
+                self.assertEqual(result.isError, expect_error, (name, result.content))
+                if expect_error:
+                    return
+                called.add(name)
+                if result.structuredContent is not None:
+                    response = result.structuredContent
+                    return response["result"] if set(response) == {"result"} else response
+                return json.loads(result.content[0].text)
+
+            self.assertEqual((await call("numbers_status"))["transport"], "stdio")
+            self.assertEqual((await call("list_files"))["total"], 1)
+            await call("list_files", expect_error=True, limitt=2)
+            await call("create_workbook", file="Second.numbers", tables=[SPEC])
+            await call("workbook_info", file=FILE)
+            self.assertEqual((await call("get_cell", **WHERE, address="C2"))["value"], True)
+            self.assertEqual(
+                (await call("read_range", **WHERE, area="A2:B3"))["rows"][0], ["Food", 10.5]
+            )
+            self.assertEqual((await call("search_workbook", file=FILE, query="food"))["total"], 2)
+            self.assertEqual((await call("inspect_cells", file=FILE, kind="formulas"))["total"], 0)
+            self.assertEqual(
+                (
+                    await call(
+                        "filter_rows",
+                        **WHERE,
+                        filters=[dict(column="B", operator="gt", value=6)],
+                        sort_by="B",
+                    )
+                )["rows"][0]["row"],
+                3,
+            )
+            self.assertEqual((await call("summarize_range", **WHERE, area="B2:B4"))["sum"], 22)
+            self.assertEqual(
+                (
+                    await call(
+                        "group_summary",
+                        **WHERE,
+                        group_by=["A"],
+                        metrics=[dict(column="B", operation="sum")],
+                    )
+                )["groups"][0]["metrics"]["sum_B"],
+                15,
+            )
+            self.assertEqual(
+                (await call("find_duplicates", **WHERE, columns=["A"]))["groups"][0]["rows"], [2, 4]
+            )
+            await call("duplicate_workbook", file=FILE, output="Twin.numbers")
+            self.assertEqual(
+                (await call("compare_ranges", **WHERE, area="A1:B4", other_file="Twin.numbers"))[
+                    "total"
+                ],
+                0,
+            )
+            (self.docs / "input.csv").write_text("Name,Cost\n=1+1,10\n")
+            await call("import_csv", source="input.csv", file="Input.numbers", parse_numbers=True)
+            result = await call(
+                "export_csv", file="Input.numbers", sheet="Sheet 1", table="Data", output="data.csv"
+            )
+            self.assertEqual(result["quoted_formula_like_strings"], 1)
+            await call(
+                "export_excel",
+                file=FILE,
+                output="Costs.xlsx",
+                chart=dict(
+                    sheet=SHEET, table=TABLE, category_column="A", value_column="B", title="Costs"
+                ),
+            )
+            with zipfile.ZipFile(self.docs / "Costs.xlsx") as z:
+                self.assertIn("xl/charts/chart1.xml", z.namelist())
+            await call("import_excel", source="Costs.xlsx", file="Costs.numbers")
+            await call("export_native", file=FILE, output="Print.pdf")
+            for name, kw in [
+                ("write_cells", dict(cells={"B2": 30.2})),
+                (
+                    "write_range",
+                    dict(start="A5", values=[["Lunch", 3, True, {"date": "2027-01-04"}]]),
+                ),
+                ("append_rows", dict(rows=[["Bus", 6, False, None]])),
+                ("fill_range", dict(area="A3:B3", value=None)),
+                ("copy_range", dict(area="A2:B3", start="A5", transpose=True)),
+                ("replace_text", dict(area="A2:A4", search="Food", replacement="Meals")),
+                ("format_range", dict(area="A2:A3", style={"color": "#006633", "bold": True})),
+                ("resize_cells", dict(area="A1:B4", height=22, autofit=True)),
+                ("add_comment", dict(address="A2", text="Keep receipt")),
+                ("change_structure", dict(axis="rows", action="insert", start=5, count=2)),
+                ("table_settings", dict(header_columns=1, caption="Vacation", show_title=True)),
+                ("rename_item", dict(new_name="Spending")),
+                ("write_formulas", dict(formulas={"B4": "=SUM(B2:B3)"})),
+                ("native_cells", dict(cells={"B3": True})),
+                ("sort_table", dict(column="B")),
+                ("freeze_headers", dict(rows=True, columns=False)),
+                ("native_layout", dict(action="transpose")),
+            ]:
+                plan = await call(name, **WHERE, **kw)
+                self.assertEqual(plan["status"], "preview")
+                if name in (
+                    "write_formulas",
+                    "native_cells",
+                    "sort_table",
+                    "freeze_headers",
+                    "native_layout",
+                ):
+                    await call("cancel_edit", preview_id=plan["preview_id"])
+                else:
+                    saved = await call("apply_edit", preview_id=plan["preview_id"])
+                    if name == "add_comment":
+                        self.assertEqual(
+                            (await call("inspect_cells", file=saved["file"], kind="comments"))[
+                                "total"
+                            ],
+                            1,
+                        )
+                    if name == "fill_range":
+                        p = await call(
+                            "merge_cells", **{**WHERE, "file": saved["file"]}, area="A3:B3"
+                        )
+                        await call("apply_edit", preview_id=p["preview_id"])
+            plan = await call(
+                "add_table", file=FILE, spec={**SPEC, "sheet": "Summary"}, new_sheet=True
+            )
+            await call("apply_edit", preview_id=plan["preview_id"])
+            save = await call("backup_workbook", file=FILE)
+            self.assertEqual((await call("list_backups"))["total"], 1)
+            await call("restore_backup", backup=save["backup"], output="Original.numbers")
+            self.assertEqual((self.docs / "Original.numbers").read_bytes(), self.path.read_bytes())
+            self.assertEqual(called, set(definitions))
+            print("MCP tools exercised:", len(called))
+
+
+if __name__ == "__main__":
+    unittest.main()

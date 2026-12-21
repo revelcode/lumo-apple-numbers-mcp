@@ -1,21 +1,37 @@
-MIT License
+Revel Code Use-Only License
+Copyright (c) 2026 Revel Code. All rights reserved.
 
-Copyright (c) 2026 Revel Code
+What you may do
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+You may download, install, build, configure and run the unmodified connector
+free of charge for your own personal use or your organization's internal work
+on devices you own or control. You may make the copies needed for those
+purposes and for backup. Keep this license and the copyright notices with
+those copies. You may share a link to the official repository.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+These terms cover the connector's code and documentation. They do not limit
+what you can do with your own data or the documents you create using it.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+What requires separate permission
+
+Unless an exception below applies, you need prior written permission from
+Revel Code to modify the connector, create derivative works, reuse its code
+in another project, publish or redistribute copies, sublicense, rent, sell
+or bundle it, or offer its functionality to others as a hosted service.
+These limits apply even if you charge nothing. Using the documented settings
+and running the supplied build and installation scripts are permitted.
+
+Scope and exceptions
+
+This license does not restrict rights under applicable law that cannot be
+waived, rights to view and fork a public repository under GitHub's terms,
+or rights granted under an earlier license for material released under it.
+Third-party components remain under their own licenses.
+
+Warranty and liability
+
+The connector is provided as is, without warranties of any kind, including
+merchantability, fitness for a particular purpose and noninfringement.
+To the extent permitted by law, the authors and copyright holders are not
+liable for claims, damages or losses arising from use of the connector,
+including loss of data.
