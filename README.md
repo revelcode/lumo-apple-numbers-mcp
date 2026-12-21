@@ -1,8 +1,8 @@
-# Apple Numbers for Lumo
+# Lumo Apple Numbers MCP
 
 Use Lumo Desktop to work with saved Apple Numbers spreadsheets on your Mac. Lumo starts this MCP server over local stdio. It has no network listener, login item or persistent Terminal window. Each client connection runs its own process.
 
-**[Use-only license](LICENSE)** · Free for personal use and internal work. Share the repository link. Modifying, redistributing, reselling or hosting the connector for others requires written permission. You can freely use your spreadsheets and exports.
+[Usage and license](#usage-and-license)
 
 New to the connector? [Install from source](#install-from-source) first.
 
@@ -69,9 +69,11 @@ CSV import accepts rectangular UTF-8 data. Numeric conversion is optional. CSV e
 
 ## Install from source
 
-Use macOS with Python 3.12. The optional helper also needs Apple Numbers in Applications and the Xcode Command Line Tools. In the extracted project folder run the following command once.
+Use macOS with Python 3.12. The optional helper also needs Apple Numbers in Applications and the Xcode Command Line Tools. Clone the repository and run the installer once. If you downloaded the ZIP from GitHub, extract it and run just the last command inside the extracted folder.
 
 ```bash
+git clone https://github.com/revelcode/lumo-apple-numbers-mcp.git
+cd lumo-apple-numbers-mcp
 bash install.sh
 ```
 
@@ -88,6 +90,12 @@ Tests create disposable spreadsheets. They exercise the MCP transport, file roun
 
 Disconnect and remove **Apple Numbers** in Lumo. Save any files you want to keep from Spreadsheets and Backups before moving the project folder to the Trash. If configured, the external spreadsheet folder remains in place. No login agent or background service needs removal.
 
-## License history
+## Usage and license
 
-The four helper files in `native/` were previously published under [MIT at commit d4ab895](https://github.com/revelcode/lumo-numbers-mcp/blob/d4ab895d0813d48a9c97887ff41881cd93622100/LICENSE). Those permissions remain available for that helper version. The main connector first appeared under the [Revel Code Use-Only License](LICENSE).
+You may install and use this connector for yourself or within your organization. You keep the rights to your own spreadsheets and exports. To share the connector, send a link to this repository.
+
+The [Revel Code Use-Only License](LICENSE) requires prior written permission from Revel Code to modify or redistribute the connector, host it for others, or provide installation or integration services to third parties.
+
+### Earlier versions
+
+The four helper files in `native/` were previously published under [MIT at commit d4ab895](https://github.com/revelcode/lumo-apple-numbers-mcp/blob/d4ab895d0813d48a9c97887ff41881cd93622100/LICENSE). Those permissions remain available for that helper version. The main connector first appeared under the [Revel Code Use-Only License](LICENSE).
