@@ -192,7 +192,7 @@ server.mcp.run(transport='stdio')
             command=sys.executable,
             args=["-E", "-s", "-B", str(self.folder / "fake_server.py")],
             cwd="/",
-            env={"NUMBERS_FOLDER": str(self.docs)},
+            env={"NUMBERS_FOLDER": str(self.docs), "LUMO_MCP_OUTPUT": "structured"},
         )
         async with stdio_client(params) as (r, wr), ClientSession(r, wr) as session:
             await session.initialize()
@@ -208,6 +208,8 @@ server.mcp.run(transport='stdio')
                     return
                 called.add(name)
                 if result.structuredContent is not None:
+                    if name == "read_range":
+                        self.assertEqual(result.content, [])
                     response = result.structuredContent
                     return response["result"] if set(response) == {"result"} else response
                 return json.loads(result.content[0].text)

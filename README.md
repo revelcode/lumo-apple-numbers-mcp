@@ -26,6 +26,14 @@ New to the connector? [Install from source](#install-from-source) first.
 
 No Apple ID or password is needed. Keep the project itself in a local private folder. A workbook in a different location must be copied into the selected folder. The server does not follow symlinks or traverse subfolders. It can see only saved changes. Leave Terminal closed during normal use.
 
+## Smaller tool replies
+
+For a total or average, request `summarize_range` on the numeric column. Use `group_summary` for totals by category and `filter_rows` for matching rows and selected columns. Use `read_range` for the underlying values, formulas, or details. Follow pagination for complete results.
+
+The connector removes formatting whitespace from generated JSON while preserving field values, IDs, and row order. If the launcher is Lumo Desktop or Lumo Tools on macOS, the connector also sends each matching result once in `structuredContent`. Unknown launchers keep both text and structured output. No setting is required.
+
+If a client shows blank results, set `LUMO_MCP_OUTPUT=portable` in its **Environment** field and reconnect. This keeps the text copy. Use `LUMO_MCP_OUTPUT=structured` only for a client that reads structured results. Neither mode changes permissions, available tools, previews, or the amount of data a query selects.
+
 ## Try these requests
 
 - “Create Grocery Prices.numbers with Store, Item, Price and Date columns. Use a sheet called Shopping and a table called Prices.”
@@ -67,6 +75,10 @@ CSV import accepts rectangular UTF-8 data. Numeric conversion is optional. CSV e
 
 **Numbers Actions** is a locally built, on-demand macOS helper included with this project. The first native edit or export may open Numbers and ask you for permission. Review **System Settings → Privacy & Security → Automation → Numbers Actions → Numbers** if needed. The helper opens a temporary copy of the target workbook and closes that copy after processing. It does not require a running Terminal, Accessibility access or Full Disk Access. Do not edit the temporary copy. Native features depend on the installed Numbers version, formula syntax and your Mac's Automation settings. The helper does not create native charts or pivots.
 
+## Update an installed copy
+
+Finish pending edits and disconnect Numbers in Lumo. Update the project files together, including `compact_results.py`. In a clean Git checkout, use `git pull --ff-only` and run `bash install.sh --check`. Keep your workspace and backups in place, then reconnect with the same command and argument.
+
 ## Install from source
 
 Use macOS with Python 3.12. The optional helper also needs Apple Numbers in Applications and the Xcode Command Line Tools. Clone the repository and run the installer once. If you downloaded the ZIP from GitHub, extract it and run just the last command inside the extracted folder.
@@ -81,7 +93,7 @@ The installer creates a virtual environment, installs the pinned dependencies, b
 
 ```bash
 bash install.sh --check
-.venv/bin/python -B -m unittest -v test_numbers
+.venv/bin/python -B -m unittest -v test_numbers test_compact_results
 ```
 
 Tests create disposable spreadsheets. They exercise the MCP transport, file round trips, stale previews and backups. Native jobs use a simulated app boundary in the tests. A passing test does not establish macOS Automation permission or native export fidelity.
