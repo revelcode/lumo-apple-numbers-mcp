@@ -79,6 +79,16 @@ Use exact sheet and table names and A1 addresses. Dates are objects like `{"date
 
 ## File compatibility and Automation
 
+### Numeric precision
+
+Direct Numbers reads decode stored decimals, including cached numeric formula results. Ordinary values stay JSON numbers. When a number would lose digits in a JSON round trip or exceed the safe integer range, the connector returns an object such as `{"decimal":"0.1234567890123456789012345678901234"}`. Pass this object back unchanged for direct edits and filters. Use it for long numbers before your client can round them. A quoted string by itself remains text.
+
+Direct saves preserve the original numeric bytes of untouched cells. The connector reopens the staged workbook and compares numeric payloads exactly before offering a preview. A precision mismatch stops the edit. Formatting can still show fewer digits, so use `read_range` in `values` mode for comparisons.
+
+The direct writer accepts up to 34 coefficient digits within the supported decimal and parser ranges. Unsupported inputs are rejected. CSV exports retain the digits, and Excel snapshots store numbers exceeding Excel's precision as text. Native edits and exports use Apple's own conversion rules. Recurring averages are approximate.
+
+### Supported files
+
 [Numbers Parser](https://pypi.org/project/numbers-parser/) powers direct file features. Use unencrypted single-file workbooks up to 64 MiB. Keep copies of complex workbooks. Rich text, custom styles, formulas, charts, pivot tables and other advanced features can change during a file conversion. Direct edits on formula workbooks always produce copies. Formula results are cached. Open the output in Numbers and check calculations before relying on them.
 
 CSV import accepts rectangular UTF-8 data. Numeric conversion is optional. CSV export prefixes formula-like strings with an apostrophe. Excel import takes cached values in visible worksheets. Excel snapshot export uses one worksheet per table, with an optional Excel chart. For a native PDF or Excel conversion use `export_native`.
@@ -87,7 +97,7 @@ CSV import accepts rectangular UTF-8 data. Numeric conversion is optional. CSV e
 
 ## Update an installed copy
 
-Finish pending edits and disconnect Numbers in Lumo. Update the project files together, including `compact_results.py`. In a clean Git checkout, use `git pull --ff-only` and run `bash install.sh --check`. Keep your workspace and backups in place, then reconnect with the same command and argument.
+Finish pending edits and disconnect Numbers in Lumo. Update the project files together, including `compact_results.py` and `numbers_decimal.py`. In a clean Git checkout, use `git pull --ff-only` and run `bash install.sh --check`. Keep your workspace and backups in place, then reconnect with the same command and argument.
 
 ## Install from source
 

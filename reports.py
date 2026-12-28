@@ -1,10 +1,12 @@
 """Local read-only analysis of stored workbook values. No formula execution."""
 
 from collections import defaultdict
-from statistics import fmean, median
+from decimal import Inexact, localcontext
+from statistics import median
 from typing import Literal
 
 import books as b
+import numbers_decimal as nd
 
 
 class Filter(b.Model):
@@ -143,7 +145,7 @@ def norm(x):
     if isinstance(x, str):
         return ("text", x.casefold())
     if b.numeric(x):
-        return ("number", x)
+        return ("number", nd.as_decimal(x))
     return (type(x).__name__, str(b.encode(x)))
 
 
@@ -206,17 +208,31 @@ def filtered(t, filters, show, sort_by, descending, limit, offset):
 
 def stats(values):
     nonempty = [x for x in values if x is not None and x != ""]
-    nums = [x for x in nonempty if b.numeric(x)]
+    nums = [nd.as_decimal(x) for x in nonempty if b.numeric(x)]
+    total, average, middle = 0, None, None
+    if nums:
+        # Span all decimal places, plus carry digits and terminating division
+        # by a count of up to 150,000. Avoid Decimal's default 28-digit limit.
+        with localcontext() as ctx:
+            span = max(x.adjusted() for x in nums) - min(x.as_tuple().exponent for x in nums)
+            ctx.prec = max(34, span + 26)
+            total = sum(nums)
+            middle = median(nums)
+            ctx.clear_flags()
+            average = total / len(nums)
+            if ctx.flags[Inexact]:
+                # Recurring means keep the previous JSON-number convention.
+                average = float(average)
     return {
         "count": len(nonempty),
         "empty": len(values) - len(nonempty),
         "distinct": len({norm(x) for x in nonempty}),
         "numeric": len(nums),
-        "sum": sum(nums),
-        "average": fmean(nums) if nums else None,
-        "median": median(nums) if nums else None,
-        "min": min(nums, default=None),
-        "max": max(nums, default=None),
+        "sum": b.encode(total),
+        "average": b.encode(average),
+        "median": b.encode(middle),
+        "min": b.encode(min(nums, default=None)),
+        "max": b.encode(max(nums, default=None)),
     }
 
 

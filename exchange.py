@@ -10,6 +10,7 @@ import xlsxwriter
 
 import books as b
 import edits
+import numbers_decimal as nd
 import workspace as w
 
 
@@ -87,8 +88,11 @@ def csv_export(t, area, output):
             for i in range(r, y + 1):
                 row = []
                 for j in range(c, x + 1):
-                    value = b.encode(b.val(t.cell(i, j)))
-                    if isinstance(value, str) and (
+                    raw = b.val(t.cell(i, j))
+                    value = b.encode(raw)
+                    if b.numeric(raw) and isinstance(value, dict):
+                        value = value["decimal"]
+                    elif isinstance(value, str) and (
                         value.lstrip().startswith(("=", "+", "-", "@"))
                         or value.startswith(("\r", "\t", "\n"))
                     ):
@@ -135,9 +139,15 @@ def excel_export(doc, output, chart=None):
                         if isinstance(v, datetime):
                             sh.write_datetime(r, j, v, dt)
                         else:
-                            sh.write(
-                                r, j, str(v) if isinstance(v, timedelta) else b.encode(v), style
-                            )
+                            encoded = str(v) if isinstance(v, timedelta) else b.encode(v)
+                            if b.numeric(v) and (
+                                isinstance(encoded, dict)
+                                or len(nd.as_decimal(encoded).as_tuple().digits) > 15
+                            ):
+                                # Keep extra digits as text when exporting to Excel.
+                                sh.write_string(r, j, str(v), style)
+                            else:
+                                sh.write(r, j, encoded, style)
                 if chart and s.name == chart.sheet and t.name == chart.table:
                     a, c = b.col(chart.category_column), b.col(chart.value_column)
                     if max(a, c) >= t.num_cols or a == c:

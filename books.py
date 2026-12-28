@@ -3,11 +3,13 @@
 import math
 import re
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Annotated, Literal
 
 import numbers_parser as np
 from pydantic import BaseModel, ConfigDict, Field
 
+import numbers_decimal as nd
 import workspace as w
 
 MAX_CELLS = 150000
@@ -25,7 +27,13 @@ class DateValue(Model):
     date: str = Field(description="YYYY-MM-DD or local YYYY-MM-DDTHH:MM[:SS]")
 
 
-Scalar = str | int | float | bool | DateValue | None
+class DecimalValue(Model):
+    decimal: str = Field(
+        max_length=80, pattern=r"^[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,4})?$"
+    )
+
+
+Scalar = str | int | float | bool | DateValue | DecimalValue | None
 Matrix = list[list[Scalar]]
 
 
@@ -95,10 +103,12 @@ def target(doc, sheet, table):
 
 
 def numeric(x):
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
+    return isinstance(x, (int, float, Decimal)) and not isinstance(x, bool)
 
 
 def encode(v):
+    if isinstance(v, Decimal):
+        return nd.wire(v)
     if isinstance(v, datetime):
         return v.isoformat()
     if isinstance(v, timedelta):
@@ -111,14 +121,21 @@ def encode(v):
 
 
 def decode(v):
+    if isinstance(v, DecimalValue):
+        v = Decimal(v.decimal)
+    if isinstance(v, Decimal):
+        nd.pack(v)
+        return v
     if isinstance(v, DateValue):
         if not re.fullmatch(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d)?)?", v.date):
             raise ValueError("Use an ISO date or local date and time without an offset.")
         return datetime.fromisoformat(v.date)
     if isinstance(v, str) and (len(v) > 32000 or "\x00" in v):
         raise ValueError("Invalid or oversized cell text.")
-    if numeric(v) and (not math.isfinite(v) or isinstance(v, int) and abs(v) > 999999999999999):
-        raise ValueError("Store long identifiers as text.")
+    if isinstance(v, int) and abs(v) > nd.MAX_SAFE_INT:
+        raise ValueError("Use a decimal object for large integers or text for identifiers.")
+    if isinstance(v, float) and not math.isfinite(v):
+        raise ValueError("Use a finite numeric value.")
     return v
 
 
@@ -186,11 +203,15 @@ def formula(cell):
 
 
 def val(cell):
+    if isinstance(cell, np.NumberCell):
+        return nd.value(cell)
     return getattr(cell, "value", None)
 
 
 def display(cell):
     try:
+        if isinstance(cell, np.NumberCell):
+            return nd.display(cell)
         return cell.formatted_value
     except Exception:
         return encode(val(cell))
@@ -217,7 +238,12 @@ def tables(doc):
 
 def load(path):
     w.validate_archive(path)
-    doc = np.Document(path)
+    try:
+        doc = np.Document(path)
+    except OverflowError:
+        raise ValueError(
+            "Workbook contains a value outside the parser's supported range."
+        ) from None
     if sum(t.num_rows * t.num_cols for _, t in tables(doc)) > 500000:
         raise ValueError("Choose a smaller workbook with at most 500,000 cells.")
     return doc
@@ -300,6 +326,13 @@ def style_range(doc, t, box, style):
             t.set_cell_formatting(r, c, kind, **fmt)
 
 
+def _write_value(t, r, c, value):
+    if numeric(value):
+        nd.write(t, r, c, value)
+    else:
+        t.write(r, c, value)
+
+
 def write(t, r, c, data):
     cell = t.cell(r, c)
     if isinstance(cell, np.MergedCell) or getattr(cell, "merge_range", None):
@@ -311,7 +344,7 @@ def write(t, r, c, data):
     if cell.style.bg_image:
         raise ValueError("This cell contains an image.")
     value = decode(data)
-    t.write(r, c, value)
+    _write_value(t, r, c, value)
     # numbers-parser 4.23.2 copies text styles but drops number-format references on writes.
     new = t.cell(r, c)
     if type(cell) is type(new):
@@ -379,7 +412,7 @@ def add_spec(doc, spec):
         for j, item in enumerate(row):
             value = decode(item)
             if value is not None:
-                t.write(i, j, value)
+                _write_value(t, i, j, value)
             sizes[j] = max(sizes[j], min(45, len(str(value))))
     for j, size in enumerate(sizes):
         t.col_width(j, 22 + size * 8)
@@ -396,6 +429,10 @@ def add_spec(doc, spec):
 
 
 def save_checked(doc, path):
+    for _, table in tables(doc):
+        for cell in table.iter_cells():
+            if isinstance(cell, np.NumberCell):
+                nd.preserve(cell)
     doc.save(path)
     reopened = load(path)
     left = list(tables(doc))
@@ -412,7 +449,11 @@ def save_checked(doc, path):
                 getattr(after, "is_formula", False)
             ):
                 raise ValueError("A formula was lost while saving. Use a native edit instead.")
-            if numeric(x) and numeric(y) and math.isclose(x, y, rel_tol=1e-13):
+            if numeric(x) or numeric(y):
+                if not (numeric(x) and numeric(y) and nd.payload(before) == nd.payload(after)):
+                    raise ValueError(
+                        f"Numeric precision check failed at {addr(r, c)}. No changes applied."
+                    )
                 continue
             if (
                 isinstance(x, datetime)

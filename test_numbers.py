@@ -10,13 +10,17 @@ import tempfile
 import time
 import unittest
 import zipfile
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
+import openpyxl
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 import books as b
+import numbers_decimal as nd
+import reports
 import server as app
 import workspace as w
 
@@ -79,6 +83,85 @@ class Project(unittest.TestCase):
             ValueError, app.change_structure, **WHERE, axis="rows", action="delete", start=1
         )
         self.assertRaises(ValueError, app.write_cells, **WHERE, cells={"A2": "ab", "a2": "cd"})
+
+    def test_decimal_payload_and_exact_comparisons(self):
+        # Legacy parser writes 25 with fifteen trailing decimal places.
+        legacy = bytes.fromhex("008062175ed158000000000000002230")
+        self.assertEqual(nd.unpack(legacy), Decimal(25))
+        self.assertEqual(nd.pack(nd.unpack(legacy)), legacy)
+        self.assertEqual(nd.wire(nd.unpack(legacy)), 25)
+        near = Decimal("25.000000000000004")
+        self.assertNotEqual(nd.wire(near), 25)
+        rule = reports.Filter(column="B", operator="equal", value=25)
+        self.assertTrue(reports.fits(nd.unpack(legacy), rule))
+        self.assertFalse(reports.fits(near, rule))
+        self.assertEqual(reports.stats([0.1, 0.2])["sum"], 0.3)
+        self.assertEqual(reports.stats([0.1, 0.2])["median"], 0.15)
+        self.assertEqual(reports.stats([0.1, 0.2])["average"], 0.15)
+        self.assertEqual(
+            reports.stats([Decimal("1e30"), Decimal("0.001"), Decimal("-1e30")])["sum"], 0.001
+        )
+        self.assertEqual(reports.stats([True, False, None])["numeric"], 0)
+        self.assertRaises(ValueError, nd.pack, Decimal("1" * 35))
+        self.assertRaises(ValueError, nd.pack, Decimal("NaN"))
+        self.assertRaisesRegex(
+            ValueError,
+            "magnitude",
+            app.write_cells,
+            **WHERE,
+            cells={"B2": b.DecimalValue(decimal="1e310")},
+        )
+
+    def test_decimal_roundtrip_preserves_unedited_bytes(self):
+        exact = "12345678901234567890.12345678901234"
+        cells = {"B2": 25, "B3": 25.000000000000004, "B4": b.DecimalValue(decimal=exact)}
+
+        def commit(plan):
+            app.apply_edit(plan["preview_id"])
+
+        def raw():
+            table = b.target(b.load(self.path), SHEET, TABLE)
+            return [table.cell(i, 1)._buffer[12:28] for i in range(1, 4)]
+
+        commit(app.write_cells(**WHERE, cells=cells, replace_original=True))
+        first = raw()
+        self.assertEqual(
+            [nd.unpack(v) for v in first],
+            [Decimal(25), Decimal("25.000000000000004"), Decimal(exact)],
+        )
+        commit(
+            app.replace_text(
+                **WHERE, area="A2:A4", search="Food", replacement="Meals", replace_original=True
+            )
+        )
+        self.assertEqual(first, raw())
+        commit(app.copy_range(**WHERE, area="B4:B4", start="B2", replace_original=True))
+        self.assertEqual(raw(), [first[2], first[1], first[2]])
+        self.assertEqual(app.get_cell(**WHERE, address="B2")["value"], {"decimal": exact})
+        app.export_csv(**WHERE, output="Exact.csv", area="B2:B2")
+        self.assertEqual((self.docs / "Exact.csv").read_text(encoding="utf-8-sig").strip(), exact)
+        app.export_excel(FILE, output="Exact.xlsx")
+        excel = openpyxl.load_workbook(self.docs / "Exact.xlsx")
+        try:
+            self.assertEqual(excel.active["B2"].value, exact)
+            self.assertEqual(excel.active["B3"].value, "25.000000000000004")
+        finally:
+            excel.close()
+
+    def test_reject_tiny_numeric_change_on_save(self):
+        original = self.path.read_bytes()
+        actual = nd._serialize
+
+        def altered(cell):
+            data = actual(cell)
+            if cell.row == 1 and cell.col == 1:
+                return data[:12] + nd.pack(Decimal("25.000000000000004")) + data[28:]
+            return data
+
+        with patch.object(nd, "_serialize", altered):
+            with self.assertRaisesRegex(ValueError, "Numeric precision"):
+                app.write_cells(**WHERE, cells={"B2": 25}, replace_original=True)
+        self.assertEqual(self.path.read_bytes(), original)
 
     def test_preview_binding(self):
         old = self.path.read_bytes()
@@ -350,6 +433,13 @@ server.mcp.run(transport='stdio')
             self.assertEqual((await call("list_files"))["total"], 1)
             await call("list_files", expect_error=True, limitt=2)
             await call("create_workbook", file="Second.numbers", tables=[SPEC])
+            exact = {"decimal": "-0.1234567890123456789012345678901234"}
+            values = [25, 19.99, 25.000000000000004, exact, 0.000000000012345, True]
+            precision = {**WHERE, "file": "Precision.numbers"}
+            spec = {**SPEC, "values": [["Amount"], *[[x] for x in values]]}
+            await call("create_workbook", file=precision["file"], tables=[spec])
+            result = await call("read_range", **precision, area="A2:A7")
+            self.assertEqual(result["rows"], [[x] for x in values])
             await call("workbook_info", file=FILE)
             self.assertEqual((await call("get_cell", **WHERE, address="C2"))["value"], True)
             self.assertEqual(
