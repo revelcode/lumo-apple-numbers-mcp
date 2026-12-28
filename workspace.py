@@ -22,6 +22,7 @@ JOBS = BASE / ".jobs"
 HELPER = BASE / "Numbers Actions.app"
 MAX_BYTES = 64 * 1024 * 1024
 TTL = 300
+READ_RECHECKS = (0.2, 0.4, 0.8, 1.6)
 FORMATS = (".numbers", ".xlsx", ".csv", ".pdf")
 ID = re.compile("[0-9a-f]{32}")
 
@@ -192,7 +193,10 @@ def lookup(key):
         raise ValueError("Invalid preview ID.")
     d = JOBS / key
     if d.is_symlink() or not d.is_dir() or not (d / "plan.json").is_file():
-        raise ValueError("Preview missing, expired, canceled or already applied.")
+        raise ValueError(
+            "Preview missing, expired, canceled or already applied. Check the workbook for "
+            "the requested changes before making a new preview. Never repeat a write blindly."
+        )
     return d
 
 
@@ -259,31 +263,108 @@ def helper(d):
         raise RuntimeError("Numbers Actions failed. " + report[:450])
 
 
+def _check_expiry(expires):
+    if time.time() >= expires:
+        raise ValueError("Preview expired. Request a fresh preview and approval before applying.")
+
+
+def _open_handles(src, timeout):
+    """Report other processes' access without collecting file names or command arguments."""
+    error = "Could not verify open files. Original left in place. Save a copy instead."
+    try:
+        result = subprocess.run(
+            ["/usr/sbin/lsof", "-nP", "+c", "0", "-Fpcfa", "--", str(src)],
+            capture_output=True,
+            check=False,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError(error) from None
+    if result.returncode == 1 and not result.stdout and not result.stderr:
+        return []
+    if result.returncode != 0 or result.stderr or not result.stdout:
+        raise ValueError(error)
+
+    # lsof emits a process ID and command, then a descriptor and access mode
+    # for each open handle. Unknown access must never count as read-only.
+    processes = {}
+    pid = None
+    for line in result.stdout.splitlines():
+        tag, value = line[:1], line[1:]
+        if tag == b"p" and value.isdigit():
+            pid = int(value)
+            processes.setdefault(pid, ["unknown", []])
+        elif pid is None:
+            raise ValueError(error)
+        elif tag == b"c":
+            name = value.decode("utf-8", errors="replace")
+            processes[pid][0] = re.sub(r"[^A-Za-z0-9_.+-]", "_", name)[:48] or "unknown"
+        elif tag == b"f":
+            processes[pid][1].append("unknown")
+        elif tag == b"a" and processes[pid][1]:
+            processes[pid][1][-1] = {b"r": "read-only", b"w": "write", b"u": "read/write"}.get(
+                value, "unknown"
+            )
+        else:
+            raise ValueError(error)
+
+    holders = []
+    for pid, (name, modes) in processes.items():
+        if pid == os.getpid():
+            continue
+        access = ", ".join(sorted(set(modes))) or "unknown"
+        holders.append((name, pid, access))
+    return holders
+
+
+def _wait_for_original(src, expires):
+    """Only repeat the open-file check. Never rerun an edit or dismiss a live holder."""
+    deadline = time.monotonic() + 5
+    for delay in (0, *READ_RECHECKS):
+        if delay:
+            if time.monotonic() + delay >= deadline:
+                break
+            time.sleep(delay)
+        _check_expiry(expires)
+        holders = _open_handles(src, max(0.01, deadline - time.monotonic()))
+        _check_expiry(expires)
+        if not holders:
+            return
+        # Numbers can release its descriptor while the document is still open.
+        # Only give incidental readers a chance to finish on their own.
+        if any(name == "Numbers" or mode != "read-only" for name, _, mode in holders):
+            break
+    detail = ", ".join(f"{name} (PID {pid}, {access})" for name, pid, access in holders[:4])
+    if len(holders) > 4:
+        detail += f" and {len(holders) - 4} more"
+    raise ValueError(
+        f"Original not replaced. Open in {detail}. Save and close the workbook or wait for "
+        "the reader to finish. Request a fresh preview and approval, or save a copy."
+    )
+
+
 def apply(key):
     d = lookup(key)
     plan = json.loads((d / "plan.json").read_text())
-    if time.time() > plan["expires"] or plan["root"] != str(ROOT):
-        raise ValueError("Preview expired or folder changed. Preview again.")
+    _check_expiry(plan["expires"])
+    if plan["root"] != str(ROOT):
+        raise ValueError("Spreadsheet folder changed. Request a fresh preview and approval.")
     src = resolve(plan["source"])
     expected = plan["source_version"]
     replace = plan["replace_original"]
     dest = src if replace else resolve(plan["destination"], new=True)
     if fingerprint(src) != expected:
         raise ValueError("The workbook changed since preview. Preview again.")
+    if replace:
+        _wait_for_original(src, plan["expires"])
+        if fingerprint(resolve(plan["source"])) != expected:
+            raise ValueError("Workbook changed during the open-file check. Preview again.")
     candidate = d / "edited.numbers"
     if candidate.is_symlink() or fingerprint(candidate) != plan["candidate"]:
         raise ValueError("Staged file changed.")
     if plan["native"] and fingerprint(d / "actions.json") != plan["request"]:
         raise ValueError("Staged actions changed.")
-    if replace:
-        # A positive match is a reason to stop. Numbers may close its descriptor after reading.
-        result = subprocess.run(
-            ["/usr/sbin/lsof", "-t", "--", str(src)], capture_output=True, timeout=5
-        )
-        if result.returncode not in (0, 1) or result.stderr:
-            raise ValueError("Could not check for open files. Save a copy instead.")
-        if set(result.stdout.split()) - {str(os.getpid()).encode()}:
-            raise ValueError("The original appears to be open. Close it or save a copy.")
+    _check_expiry(plan["expires"])
     (d / "plan.json").unlink()
     try:
         if plan["native"]:
@@ -296,17 +377,20 @@ def apply(key):
         if fingerprint(src) != expected:
             raise ValueError("Source changed. Retry with a fresh preview.")
         if not replace:
+            _check_expiry(plan["expires"])
             return {"status": "created", **publish(candidate, dest), "original_preserved": True}
         saved = backup(src)
         tmp = ROOT / (".numbers-" + secrets.token_hex(16))
         try:
             publish(candidate, tmp)
+            # The helper or backup can take time. Recheck before the only replace.
+            _wait_for_original(src, plan["expires"])
             if (
-                fingerprint(src) != expected
-                or src.is_symlink()
-                or fingerprint(BACKUPS / saved) != expected
+                fingerprint(BACKUPS / saved) != expected
+                or fingerprint(resolve(plan["source"])) != expected
             ):
                 raise ValueError("Workbook changed. Original left in place.")
+            _check_expiry(plan["expires"])
             os.replace(tmp, src)
         finally:
             tmp.unlink(missing_ok=True)

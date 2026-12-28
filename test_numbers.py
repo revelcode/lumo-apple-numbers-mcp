@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -114,6 +116,136 @@ class Project(unittest.TestCase):
         other.write_bytes(old)
         self.assertRaises(ValueError, app.apply_edit, key)
         self.assertEqual(other.read_bytes(), old)
+
+    def preview_replace(self):
+        return app.write_cells(**WHERE, cells={"B2": 20}, replace_original=True)["preview_id"]
+
+    def test_transient_reader_waits_without_replaying_edit(self):
+        original = self.path.read_bytes()
+        key = self.preview_replace()
+        reader = [("Indexer", 111, "read-only")]
+        with (
+            patch.object(w, "_open_handles", side_effect=[reader, reader, [], []]) as probe,
+            patch("workspace.time.sleep") as sleep,
+            patch("workspace.os.replace", wraps=os.replace) as replace,
+        ):
+            saved = app.apply_edit(key)
+        self.assertEqual(probe.call_count, 4)
+        self.assertEqual(sleep.call_count, 2)
+        replace.assert_called_once()
+        self.assertEqual((w.BACKUPS / saved["backup"]).read_bytes(), original)
+        self.assertEqual(app.get_cell(**WHERE, address="B2")["value"], 20)
+        self.assertRaisesRegex(ValueError, "already applied", app.apply_edit, key)
+
+    def test_persistent_reader_and_recovery(self):
+        original = self.path.read_bytes()
+        key = self.preview_replace()
+        reader = [("Indexer", 111, "read-only")]
+        with (
+            patch.object(w, "_open_handles", return_value=reader),
+            patch("workspace.time.sleep") as sleep,
+        ):
+            self.assertRaisesRegex(ValueError, "Indexer .*PID 111, read-only", app.apply_edit, key)
+        self.assertEqual(sleep.call_count, len(w.READ_RECHECKS))
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertFalse(list(w.BACKUPS.iterdir()))
+        app.cancel_edit(key)
+        self.assertEqual(app.apply_edit(self.preview_replace())["status"], "replaced")
+
+    def test_numbers_writers_and_unknown_access_stop_immediately(self):
+        original = self.path.read_bytes()
+        key = self.preview_replace()
+        for name, mode in [
+            ("Numbers", "read-only"),
+            ("Editor", "read/write"),
+            ("Writer", "write"),
+            ("App", "unknown"),
+        ]:
+            with (
+                self.subTest(process=name),
+                patch.object(w, "_open_handles", return_value=[(name, 123, mode)]),
+                patch("workspace.time.sleep") as sleep,
+            ):
+                self.assertRaisesRegex(ValueError, f"{name} .*{mode}", app.apply_edit, key)
+                sleep.assert_not_called()
+        with patch.object(w, "_open_handles", side_effect=AssertionError("copy must skip probe")):
+            plan = app.write_cells(**WHERE, cells={"B2": 20})
+            self.assertEqual(app.apply_edit(plan["preview_id"])["status"], "created")
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_reader_wait_revalidates_source_and_expiry(self):
+        reader = [("Indexer", 111, "read-only")]
+        key = self.preview_replace()
+        now = time.time()
+        with (
+            patch.object(w, "_open_handles", return_value=reader),
+            patch("workspace.time.time", return_value=now) as clock,
+            patch(
+                "workspace.time.sleep",
+                side_effect=lambda _: setattr(clock, "return_value", now + w.TTL + 1),
+            ),
+        ):
+            self.assertRaisesRegex(ValueError, "expired", app.apply_edit, key)
+        app.cancel_edit(key)
+        key = self.preview_replace()
+        with (
+            patch.object(w, "_open_handles", side_effect=[reader, []]),
+            patch(
+                "workspace.time.sleep", side_effect=lambda _: self.path.write_bytes(b"other save")
+            ),
+        ):
+            self.assertRaisesRegex(ValueError, "changed", app.apply_edit, key)
+        self.assertEqual(self.path.read_bytes(), b"other save")
+        self.assertFalse(list(w.BACKUPS.iterdir()))
+
+    def test_new_writer_before_replace_preserves_original(self):
+        key = self.preview_replace()
+        original = self.path.read_bytes()
+        with patch.object(w, "_open_handles", side_effect=[[], [("Editor", 77, "write")]]):
+            self.assertRaisesRegex(ValueError, "Editor .*PID 77", app.apply_edit, key)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertFalse(list(self.docs.glob(".numbers-*")))
+        self.assertRaisesRegex(ValueError, "missing", app.apply_edit, key)
+
+    def test_lsof_records_and_failures(self):
+        pid = os.getpid()
+        data = (
+            f"p{pid}\ncPython\nf3\nar\np{pid + 1}\ncName with spaces\nf5\nar\n"
+            f"f6\nau\np{pid + 2}\ncWriter\nf3\naw\np{pid + 3}\ncOther\nf12\n"
+        ).encode()
+        with patch(
+            "workspace.subprocess.run", return_value=subprocess.CompletedProcess([], 0, data, b"")
+        ):
+            self.assertEqual(
+                w._open_handles(self.path, 2),
+                [
+                    ("Name_with_spaces", pid + 1, "read-only, read/write"),
+                    ("Writer", pid + 2, "write"),
+                    ("Other", pid + 3, "unknown"),
+                ],
+            )
+        with patch(
+            "workspace.subprocess.run", return_value=subprocess.CompletedProcess([], 1, b"", b"")
+        ):
+            self.assertEqual(w._open_handles(self.path, 2), [])
+        for code, output, stderr in [
+            (1, b"", b"error"),
+            (0, b"", b""),
+            (0, b"bad", b""),
+            (2, b"", b""),
+        ]:
+            with patch(
+                "workspace.subprocess.run",
+                return_value=subprocess.CompletedProcess([], code, output, stderr),
+            ):
+                self.assertRaisesRegex(
+                    ValueError, "Could not verify", w._open_handles, self.path, 2
+                )
+        for err in [FileNotFoundError(), subprocess.TimeoutExpired("lsof", 2)]:
+            with patch("workspace.subprocess.run", side_effect=err):
+                self.assertRaisesRegex(
+                    ValueError, "Could not verify", w._open_handles, self.path, 2
+                )
 
     def test_structure_roundtrip(self):
         def change(fn, **kw):

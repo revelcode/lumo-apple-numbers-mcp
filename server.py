@@ -706,7 +706,7 @@ def native_layout(
 
 @apply
 def apply_edit(preview_id: str) -> dict[str, Any]:
-    """Commit one exact preview after explicit approval. Single use, five-minute expiry. Never retry a write with an uncertain outcome."""
+    """Commit one approved preview within five minutes. Brief readers are rechecked automatically. If blocked or expired, verify the workbook and request a fresh preview and approval. Never repeat an uncertain write."""
     return w.apply(preview_id)
 
 

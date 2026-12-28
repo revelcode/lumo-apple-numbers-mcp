@@ -53,6 +53,16 @@ The usual flow is **workbook_info → preview tool → review → apply_edit**. 
 - Backups and previews contain spreadsheet data. Only the installed server's private local directories are used for them. Never publish an installed folder with its documents, temporary files, environments or backups.
 - The server works locally. Cell contents and other tool results requested by Lumo are returned to Lumo. Use a dedicated folder with documents you are comfortable making available to your client.
 
+### When replacing an original is blocked
+
+The connector checks for open files before starting a replacement and again before committing it. If another process is briefly reading the file, each check can wait about three seconds for it to finish. Only the open-file check repeats. The connector never replays an edit, closes your documents or quits Numbers.
+
+- **Open in an app** — The error shows the process name, process ID and access mode when available. A writer, an unknown access mode or Numbers itself stops the replacement immediately. A reader that stays open also blocks replacement. Save and close the workbook yourself or wait for the reader to finish. You can also request a new copy.
+- **Changed, expired or missing preview** — Check the saved cells first, especially before appending rows. If the change is still needed, request a fresh preview and approve it. An old preview cannot be reused the next day.
+- **Could not verify open files** — The connector leaves the original in place if the macOS check fails or times out. Save a copy and compare the results.
+
+There is no need to restart the server to clear a temporary file hold. After installing a code update, disconnect and reconnect Apple Numbers in Lumo once to load the new version.
+
 ## What the tools do
 
 | Task | Tools |
